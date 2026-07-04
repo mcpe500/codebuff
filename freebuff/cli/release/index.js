@@ -204,6 +204,10 @@ const term = {
 }
 
 function getPlatformKey() {
+  // Android/Termux uses a glibc compatibility layer; download linux binaries
+  if (process.platform === 'android') {
+    return `linux-${process.arch}`
+  }
   return `${process.platform}-${process.arch}`
 }
 
@@ -824,6 +828,22 @@ function exitOnSpawnFailure(err) {
   process.exit(1)
 }
 
+function getTermuxGlibcLinker() {
+  const prefix = process.env.PREFIX || ''
+  if (prefix) {
+    const linker = path.join(prefix, 'glibc/lib/ld-linux-aarch64.so.1')
+    try {
+      if (fs.existsSync(linker)) return linker
+    } catch {}
+  }
+  // Fallback: common Termux glibc path
+  const fallback = '/data/data/com.termux/files/usr/glibc/lib/ld-linux-aarch64.so.1'
+  try {
+    if (fs.existsSync(fallback)) return fallback
+  } catch {}
+  return null
+}
+
 function spawnInstalledBinary(options = {}) {
   if (!fs.existsSync(CONFIG.binaryPath)) {
     try {
@@ -838,13 +858,34 @@ function spawnInstalledBinary(options = {}) {
     exitOnSpawnFailure(error)
   }
 
+  const args = process.argv.slice(2)
+  let cmd = CONFIG.binaryPath
+  let spawnArgs = args
+
+  // Android/Termux native: the linux-compiled binary needs the glibc dynamic
+  // linker because Termux's native libc is bionic, not glibc.
+  if (process.platform === 'android') {
+    const linker = getTermuxGlibcLinker()
+    if (linker) {
+      const glibcLib = path.dirname(linker)
+      cmd = linker
+      spawnArgs = ['--library-path', glibcLib, CONFIG.binaryPath, ...args]
+    } else {
+      const error = new Error(
+        'Termux glibc runtime not found. Install it with: pkg install grt',
+      )
+      error.code = 'GLIBC_MISSING'
+      exitOnSpawnFailure(error)
+    }
+  }
+
   // spawn() only emits 'error' asynchronously for a few errno values
   // (EACCES, EAGAIN, EMFILE, ENFILE, ENOENT); everything else — notably
   // UNKNOWN on Windows when antivirus or Smart App Control blocks the
   // exe or the download is corrupt — is thrown synchronously.
   let child
   try {
-    child = spawn(CONFIG.binaryPath, process.argv.slice(2), {
+    child = spawn(cmd, spawnArgs, {
       stdio: 'inherit',
       ...options,
     })
