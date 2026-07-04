@@ -592,6 +592,11 @@ async function downloadBinary(version, targetKey = getDownloadTargetKey()) {
 
   try {
     if (fs.existsSync(CONFIG.binaryPath)) {
+      // On Android, the binary may be read-only (to protect against patchelf).
+      // Make it writable before replacing.
+      if (process.platform === 'android') {
+        try { fs.chmodSync(CONFIG.binaryPath, 0o755) } catch {}
+      }
       try {
         fs.unlinkSync(CONFIG.binaryPath)
       } catch (err) {
@@ -630,6 +635,13 @@ async function downloadBinary(version, targetKey = getDownloadTargetKey()) {
       fs.renameSync(tempWasmPath, targetWasmPath)
     }
 
+    // On Android/Termux, external tools (e.g. jcode installer) run patchelf
+    // on ELF binaries during shell startup, corrupting large binaries.
+    // Make binary read-only so patchelf cannot modify it.
+    if (process.platform === 'android') {
+      fs.chmodSync(CONFIG.binaryPath, 0o555)
+    }
+
     fs.writeFileSync(
       CONFIG.metadataPath,
       JSON.stringify({ version, target: targetKey }, null, 2),
@@ -646,7 +658,29 @@ async function downloadBinary(version, targetKey = getDownloadTargetKey()) {
 
 async function ensureBinaryExists() {
   const currentVersion = getCurrentVersion()
-  if (currentVersion !== null) {
+
+  // On Android/Termux, external tools (e.g. jcode installer) may run
+  // patchelf on the binary during shell startup, corrupting large ELFs.
+  // Verify the binary is still a valid ELF before using it.
+  if (currentVersion !== null && process.platform === 'android') {
+    try {
+      const fd = fs.openSync(CONFIG.binaryPath, 'r')
+      const buf = Buffer.alloc(4)
+      fs.readSync(fd, buf, 0, 4, 0)
+      fs.closeSync(fd)
+      if (buf[0] !== 0x7f || buf[1] !== 0x45 || buf[2] !== 0x4c || buf[3] !== 0x46) {
+        // Binary corrupted (not ELF) — force re-download
+        try { fs.unlinkSync(getMetaPath()) } catch {}
+        try { fs.chmodSync(CONFIG.binaryPath, 0o755) } catch {}
+        try { fs.unlinkSync(CONFIG.binaryPath) } catch {}
+      } else {
+        return // binary looks valid
+      }
+    } catch {
+      // Binary missing or unreadable — proceed to download
+      try { fs.unlinkSync(getMetaPath()) } catch {}
+    }
+  } else if (currentVersion !== null) {
     return
   }
 
