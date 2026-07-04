@@ -862,8 +862,10 @@ function spawnInstalledBinary(options = {}) {
   let cmd = CONFIG.binaryPath
   let spawnArgs = args
 
-  // Android/Termux native: the linux-compiled binary needs the glibc dynamic
-  // linker because Termux's native libc is bionic, not glibc.
+  // Android/Termux native: the binary's ELF interpreter was already patched
+  // to point at Termux's glibc linker in downloadBinary(), so direct exec works.
+  // If patchelf wasn't available at install time, fall back to running via
+  // the glibc dynamic linker explicitly.
   if (process.platform === 'android') {
     const linker = getTermuxGlibcLinker()
     if (linker) {
